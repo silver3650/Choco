@@ -203,7 +203,64 @@ export default function App() {
     return parseInt(m, 10) === parseInt(currentMonthStr, 10);
   });
   
-  const eventStudents = targetStudents.filter(s => s.specialEvent && s.specialEvent.trim() !== '');
+  // ⭐ 기한이 지난 '주요 일정 및 시험' 자동 미노출 필터
+  const isUpcomingOrTodayEvent = (eventText, baseToday) => {
+    if (!eventText || !eventText.trim()) return false;
+
+    const todayStart = new Date(baseToday.getFullYear(), baseToday.getMonth(), baseToday.getDate());
+    const currYear = baseToday.getFullYear();
+    const currMonth = baseToday.getMonth() + 1;
+
+    // 연말(11~12월)에 입력된 내년 초(1~2월) 일정은 다음 해로 자동 인식
+    const resolveYear = (m) => {
+      if (currMonth >= 11 && m <= 2) return currYear + 1;
+      if (currMonth <= 2 && m >= 11) return currYear - 1;
+      return currYear;
+    };
+
+    const text = eventText.trim();
+    let endDate = null;
+
+    // 1) 연도 포함 날짜 (예: 2026-06-26 ~ 2026-06-30, 2026.12.28)
+    const fullDates = [...text.matchAll(/(20\d{2})[-./년\s]+(\d{1,2})[-./월\s]+(\d{1,2})/g)];
+    if (fullDates.length > 0) {
+      const last = fullDates[fullDates.length - 1];
+      endDate = new Date(parseInt(last[1], 10), parseInt(last[2], 10) - 1, parseInt(last[3], 10));
+    } else {
+      // 2) 월/일 ~ 월/일 (예: 6/28~7/2, 6월 28일-7월 2일)
+      const rangeWithMonth = text.match(/(\d{1,2})\s*[/월.]\s*(\d{1,2})\s*일?\s*[~-]\s*(\d{1,2})\s*[/월.]\s*(\d{1,2})/);
+      if (rangeWithMonth) {
+        const endM = parseInt(rangeWithMonth[3], 10);
+        const endD = parseInt(rangeWithMonth[4], 10);
+        endDate = new Date(resolveYear(endM), endM - 1, endD);
+      } else {
+        // 3) 같은 달 기간 (예: 6/26-30 기말고사, 6/15~18)
+        const rangeSameMonth = text.match(/(\d{1,2})\s*[/월.]\s*(\d{1,2})\s*일?\s*[~-]\s*(\d{1,2})/);
+        if (rangeSameMonth) {
+          const m = parseInt(rangeSameMonth[1], 10);
+          const endD = parseInt(rangeSameMonth[3], 10);
+          endDate = new Date(resolveYear(m), m - 1, endD);
+        } else {
+          // 4) 단일 날짜 (예: 12/28, 12월 28일)
+          const singleDate = text.match(/(\d{1,2})\s*[/월.]\s*(\d{1,2})/);
+          if (singleDate) {
+            const m = parseInt(singleDate[1], 10);
+            const d = parseInt(singleDate[2], 10);
+            if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+              endDate = new Date(resolveYear(m), m - 1, d);
+            }
+          }
+        }
+      }
+    }
+
+    // 날짜 형식이 없는 일반 텍스트 일정은 그대로 노출
+    if (!endDate || isNaN(endDate.getTime())) return true;
+
+    return endDate >= todayStart;
+  };
+
+  const eventStudents = targetStudents.filter(s => isUpcomingOrTodayEvent(s.specialEvent, todayObj));
 
   useEffect(() => {
     if (isAuthenticated && visibleStudents.length > 0 && currentTab === 'dashboard') {
