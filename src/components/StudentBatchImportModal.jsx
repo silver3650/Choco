@@ -6,6 +6,7 @@ import { supabase } from '../supabase';
 const GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-flash-latest'];
 const BAPTISM_OPTIONS = ['미세례', '유아세례', '입교', '세례'];
 const RELATION_OPTIONS = ['모', '부', '보호자'];
+const GRADE_OPTIONS = ['중1', '중2', '중3', '고1', '고2', '고3'];
 
 const formatPhone = (val) => {
   if (!val) return '';
@@ -512,13 +513,19 @@ export default function StudentBatchImportModal({
                         <option value="남">남</option>
                         <option value="여">여</option>
                       </select>
-                      <input
-                        type="text"
-                        value={item.grade}
+                      <select
+                        value={item.grade || ''}
                         onChange={(e) => updateRow(item._id, 'grade', e.target.value)}
-                        placeholder="학년 (예: 중1)"
                         className="bg-stone-50 border border-stone-200 rounded-lg px-2 py-1.5 text-xs font-bold text-stone-700"
-                      />
+                      >
+                        <option value="">학년 선택</option>
+                        {item.grade && !GRADE_OPTIONS.includes(item.grade) && (
+                          <option value={item.grade}>{item.grade}</option>
+                        )}
+                        {GRADE_OPTIONS.map(g => (
+                          <option key={g} value={g}>{g}</option>
+                        ))}
+                      </select>
                     </div>
 
                     <div className="grid grid-cols-3 gap-1.5">
