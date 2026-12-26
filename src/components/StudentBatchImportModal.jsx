@@ -3,7 +3,7 @@ import { X, Upload, Camera, FileSpreadsheet, Sparkles, Check, Trash2, Loader2, A
 import * as XLSX from 'xlsx';
 import { supabase } from '../supabase';
 
-const GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
+const GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-flash-latest'];
 const BAPTISM_OPTIONS = ['미세례', '유아세례', '입교', '세례'];
 const RELATION_OPTIONS = ['모', '부', '보호자'];
 
@@ -157,11 +157,11 @@ export default function StudentBatchImportModal({
     return mapped;
   };
 
-  // 이미지 / PDF Gemini 자동 매핑 파싱 (폴백 체인 포함)
+  // 이미지 / PDF Gemini 자동 매핑 파싱 (폴백 체인 + 상세 오류 표시)
   const parseWithGemini = async (file) => {
-    const apiKey = import.meta.env.VITE_GEMINI_API_KEY;
+    const apiKey = (import.meta.env.VITE_GEMINI_API_KEY || '').trim();
     if (!apiKey) {
-      throw new Error('.env.local 파일에 VITE_GEMINI_API_KEY가 설정되어 있지 않습니다.');
+      throw new Error('VITE_GEMINI_API_KEY가 설정되어 있지 않습니다.');
     }
 
     const base64Data = await fileToBase64(file);
@@ -185,12 +185,12 @@ export default function StudentBatchImportModal({
   "prayer": "특이사항, 알레르기, 기도제목, 메모 등 (모르면 빈 문자열)"
 }`;
 
-    let lastError = null;
+    const errorLogs = [];
 
     for (const model of GEMINI_MODELS) {
       try {
         const res = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -212,7 +212,12 @@ export default function StudentBatchImportModal({
         );
 
         if (!res.ok) {
-          lastError = new Error(`${model} 호출 실패 (${res.status})`);
+          let detail = '';
+          try {
+            const errJson = await res.json();
+            detail = errJson?.error?.message ? ` - ${errJson.error.message}` : '';
+          } catch (_) {}
+          errorLogs.push(`${model}(${res.status}${detail})`);
           continue;
         }
 
@@ -246,11 +251,11 @@ export default function StudentBatchImportModal({
         }
         return mapped;
       } catch (err) {
-        lastError = err;
+        errorLogs.push(`${model}: ${err.message}`);
       }
     }
 
-    throw lastError || new Error('파일 분석에 실패했습니다.');
+    throw new Error(`분석 실패: ${errorLogs[0] || '알 수 없는 오류'}`);
   };
 
   const handleFileProcess = async (file) => {
