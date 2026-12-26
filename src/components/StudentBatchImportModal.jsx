@@ -3,7 +3,7 @@ import { X, Upload, Camera, FileSpreadsheet, Sparkles, Check, Trash2, Loader2, A
 import * as XLSX from 'xlsx';
 import { supabase } from '../supabase';
 
-const GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-flash-latest'];
+const GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-flash-latest'];
 const BAPTISM_OPTIONS = ['미세례', '유아세례', '입교', '세례'];
 const RELATION_OPTIONS = ['모', '부', '보호자'];
 
