@@ -1,13 +1,122 @@
-import React, { useState } from 'react';
-import { Search, UserPlus, ChevronRight, Phone, Filter, MessageCircle, FileText, AlertCircle } from 'lucide-react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { Search, UserPlus, ChevronRight, Phone, Filter, MessageCircle, FileText, AlertCircle, Sparkles } from 'lucide-react';
 import { supabase } from '../supabase';
 
-export default function StudentList({ userRole, currentUser, students, setStudents, studentSearch, setStudentSearch, openEditStudent, navigateToProfile, logs }) {
+export default function StudentList({
+  userRole, currentUser, students, setStudents, studentSearch, setStudentSearch,
+  openEditStudent, openBatchImport, navigateToProfile, logs
+}) {
   const [listTab, setListTab] = useState('enrolled');
+  const [yearlyAttHistory, setYearlyAttHistory] = useState([]);
   
   const [filterGroup, setFilterGroup] = useState('전체');
   const [filterGrade, setFilterGrade] = useState('전체');
   const [filterGender, setFilterGender] = useState('전체');
+
+  const getKSTToday = () => {
+    const curr = new Date();
+    const utc = curr.getTime() + (curr.getTimezoneOffset() * 1000 * 60);
+    return new Date(utc + (9 * 60 * 60 * 1000));
+  };
+
+  const getLocalYYYYMMDD = (d) => {
+    const target = d ? new Date(d) : getKSTToday();
+    const yyyy = target.getFullYear();
+    const mm = String(target.getMonth() + 1).padStart(2, '0');
+    const dd = String(target.getDate()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd}`;
+  };
+
+  const studentIdsKey = useMemo(
+    () => (students || []).filter(s => s.status !== '재적제외').map(s => s.id).join(','),
+    [students]
+  );
+
+  useEffect(() => {
+    const fetchYearlyHistory = async () => {
+      const targetIds = (students || [])
+        .filter(s => s.status !== '재적제외')
+        .map(s => s.id);
+
+      if (targetIds.length === 0) {
+        setYearlyAttHistory([]);
+        return;
+      }
+
+      const todayKST = getKSTToday();
+      const startOfYear = `${todayKST.getFullYear()}-01-01`;
+      const endOfRange = getLocalYYYYMMDD(todayKST);
+
+      const pageSize = 1000;
+      let allRows = [];
+      let from = 0;
+
+      try {
+        while (true) {
+          const { data, error } = await supabase
+            .from('attendance')
+            .select('attendance_date, status, student_id')
+            .in('student_id', targetIds)
+            .gte('attendance_date', startOfYear)
+            .lte('attendance_date', endOfRange)
+            .order('attendance_date', { ascending: false })
+            .order('student_id', { ascending: true })
+            .range(from, from + pageSize - 1);
+
+          if (error) {
+            console.error('학생관리 출석 이력 조회 오류:', error);
+            break;
+          }
+          if (!data || data.length === 0) break;
+
+          allRows = allRows.concat(data);
+          if (data.length < pageSize) break;
+          from += pageSize;
+        }
+
+        setYearlyAttHistory(allRows);
+      } catch (err) {
+        console.error('학생관리 출석 이력 조회 예외:', err);
+      }
+    };
+
+    fetchYearlyHistory();
+  }, [studentIdsKey]);
+
+  const absenceStatsByStudent = useMemo(() => {
+    const recordsByStudent = {};
+
+    yearlyAttHistory.forEach(row => {
+      const sid = String(row.student_id);
+      const dateStr = row.attendance_date ? row.attendance_date.substring(0, 10) : '';
+      if (!dateStr) return;
+      if (!recordsByStudent[sid]) recordsByStudent[sid] = {};
+      if (!recordsByStudent[sid][dateStr]) {
+        recordsByStudent[sid][dateStr] = row.status?.trim();
+      }
+    });
+
+    const statsMap = {};
+    Object.keys(recordsByStudent).forEach(sid => {
+      const dateMap = recordsByStudent[sid];
+      const sortedDates = Object.keys(dateMap).sort((a, b) => b.localeCompare(a));
+
+      const yearlyAbsences = sortedDates.filter(dt => dateMap[dt] === '결석').length;
+
+      let consecutiveAbsences = 0;
+      for (const dt of sortedDates) {
+        if (dateMap[dt] === '결석') {
+          consecutiveAbsences += 1;
+        } else if (dateMap[dt] === '출석') {
+          break;
+        }
+      }
+
+      statsMap[sid] = { consecutiveAbsences, yearlyAbsences };
+    });
+
+    return statsMap;
+  }, [yearlyAttHistory]);
 
   let tabFiltered = students.filter(s => {
     if (listTab === 'enrolled') return s.status !== '재적제외' && !s.excludeRequest;
@@ -44,10 +153,16 @@ export default function StudentList({ userRole, currentUser, students, setStuden
 
   const activeForAlerts = tabFiltered.filter(s => s.status !== '재적제외' && !s.excludeRequest);
   
-  const ninetyDaysAgo = new Date();
+  const ninetyDaysAgo = getKSTToday();
   ninetyDaysAgo.setDate(ninetyDaysAgo.getDate() - 90);
 
-  const longAbsentees = activeForAlerts.filter(s => s.consecutiveAbsences >= 3);
+  const longAbsentees = activeForAlerts
+    .map(s => {
+      const st = absenceStatsByStudent[String(s.id)] || { consecutiveAbsences: 0, yearlyAbsences: 0 };
+      return { ...s, calcConsecutiveAbsences: st.consecutiveAbsences, calcYearlyAbsences: st.yearlyAbsences };
+    })
+    .filter(s => s.calcConsecutiveAbsences >= 3)
+    .sort((a, b) => b.calcConsecutiveAbsences - a.calcConsecutiveAbsences || b.calcYearlyAbsences - a.calcYearlyAbsences);
   
   const needCareStudents = activeForAlerts.filter(s => {
     const studentLogs = logs?.filter(l => l.studentId === s.id) || [];
@@ -103,9 +218,20 @@ export default function StudentList({ userRole, currentUser, students, setStuden
     <div className="p-4 space-y-4">
       <div className="flex justify-between items-center mb-2">
         <h2 className="text-lg font-bold text-stone-800">학생 관리 <span className="text-emerald-600 text-sm ml-1">{filtered.length}명</span></h2>
-        <button onClick={() => openEditStudent(null, true)} className="flex items-center text-xs bg-emerald-500 text-white px-3 py-2 rounded-lg font-bold shadow-sm hover:bg-emerald-600 transition-colors">
-          <UserPlus size={14} className="mr-1.5" /> 학생 등록
-        </button>
+        <div className="flex items-center space-x-1.5">
+          <button
+            onClick={openBatchImport}
+            className="flex items-center text-xs bg-indigo-500 text-white px-2.5 py-2 rounded-lg font-bold shadow-sm hover:bg-indigo-600 transition-colors"
+          >
+            <Sparkles size={13} className="mr-1" /> 일괄 등록
+          </button>
+          <button
+            onClick={() => openEditStudent(null, true)}
+            className="flex items-center text-xs bg-emerald-500 text-white px-2.5 py-2 rounded-lg font-bold shadow-sm hover:bg-emerald-600 transition-colors"
+          >
+            <UserPlus size={13} className="mr-1" /> 학생 등록
+          </button>
+        </div>
       </div>
 
       <div className="flex space-x-1 mb-3 bg-stone-100 p-1 rounded-xl">
@@ -127,9 +253,9 @@ export default function StudentList({ userRole, currentUser, students, setStuden
             <div className="bg-rose-50 border border-rose-200 rounded-xl p-3 flex items-start shadow-sm animate-in fade-in zoom-in duration-300">
                <AlertCircle size={16} className="text-rose-500 mr-2 mt-0.5 shrink-0" />
                <div>
-                  <h4 className="text-xs font-bold text-rose-700 mb-0.5">장기 결석 주의 (3주 이상)</h4>
-                  <p className="text-[10px] text-rose-600 leading-tight">
-                    <span className="font-bold">{longAbsentees.map(s => s.name).join(', ')}</span> 학생이 보이지 않습니다. 이번 주에 꼭 연락해 보세요!
+                  <h4 className="text-xs font-bold text-rose-700 mb-0.5">장기 결석 주의 (3주 이상 · {longAbsentees.length}명)</h4>
+                  <p className="text-[11px] text-rose-600 leading-snug">
+                    <span className="font-bold">{longAbsentees.map(s => `${s.name}(${s.calcConsecutiveAbsences}주)`).join(', ')}</span> 학생이 보이지 않습니다. 이번 주에 꼭 연락해 보세요!
                   </p>
                </div>
             </div>
@@ -139,7 +265,7 @@ export default function StudentList({ userRole, currentUser, students, setStuden
                <AlertCircle size={16} className="text-amber-500 mr-2 mt-0.5 shrink-0" />
                <div>
                   <h4 className="text-xs font-bold text-amber-700 mb-0.5">심방 골든타임 (90일 경과)</h4>
-                  <p className="text-[10px] text-amber-600 leading-tight">
+                  <p className="text-[11px] text-amber-600 leading-snug">
                     <span className="font-bold">{needCareStudents.length}명</span>의 학생과 깊은 대화를 나눈 지 오래되었습니다.
                   </p>
                </div>
@@ -182,18 +308,25 @@ export default function StudentList({ userRole, currentUser, students, setStuden
           const hasSpecialNote = student.prayer && student.prayer.trim().length > 0;
           const hasLog = logs && logs.some(l => l.studentId === student.id);
           const showNewIcon = hasSpecialNote || hasLog;
+          const absStats = absenceStatsByStudent[String(student.id)] || { consecutiveAbsences: 0, yearlyAbsences: 0 };
 
           return (
             <div key={student.id} onClick={() => navigateToProfile(student)} className="bg-white p-4 rounded-xl shadow-sm border border-stone-100 flex flex-col cursor-pointer hover:border-emerald-300 transition-all">
               
               <div className="flex justify-between items-center">
-                <div className="flex items-center">
-                  <div className={`w-12 h-12 rounded-full flex items-center justify-center font-bold text-lg mr-4 ${student.gender === '여' ? 'bg-rose-50 text-rose-500' : 'bg-sky-50 text-sky-600'}`}>
+                <div className="flex items-center min-w-0 pr-2">
+                  <div className={`w-12 h-12 rounded-full flex items-center justify-center font-bold text-lg mr-4 shrink-0 ${student.gender === '여' ? 'bg-rose-50 text-rose-500' : 'bg-sky-50 text-sky-600'}`}>
                     {student.name.charAt(0)}
                   </div>
-                  <div>
-                    <h3 className="font-bold text-stone-800 text-base mb-0.5 flex items-center">
-                      {student.name} <span className="text-xs font-normal text-stone-400 mx-1">{student.group}</span>
+                  <div className="min-w-0">
+                    <h3 className="font-bold text-stone-800 text-base mb-0.5 flex items-center flex-wrap gap-1">
+                      <span>{student.name}</span>
+                      <span className="text-xs font-normal text-stone-400">{student.group}</span>
+                      {student.baptism && student.baptism !== '미세례' && (
+                        <span className="text-[9px] bg-indigo-50 text-indigo-600 border border-indigo-100 px-1.5 py-0.5 rounded-full font-bold">
+                          {student.baptism}
+                        </span>
+                      )}
                       {showNewIcon && (
                         <span className="flex items-center text-[9px] bg-rose-500 text-white px-1.5 py-0.5 rounded-full font-bold shadow-sm">
                           <FileText size={8} className="mr-0.5" /> N
@@ -202,10 +335,23 @@ export default function StudentList({ userRole, currentUser, students, setStuden
                     </h3>
                     <p className="text-xs text-stone-500">{student.grade || '학년 미상'}</p>
                     {student.phone && <p className="text-[10px] text-stone-400 flex items-center mt-1"><Phone size={10} className="mr-1"/> {student.phone}</p>}
+                    
+                    {listTab === 'enrolled' && absStats.consecutiveAbsences >= 2 && (
+                      <div className="flex flex-wrap items-center gap-1 mt-1.5">
+                        <span className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded ${
+                          absStats.consecutiveAbsences >= 3 ? 'bg-rose-500 text-white' : 'bg-amber-500 text-white'
+                        }`}>
+                          {absStats.consecutiveAbsences}주 연속결석
+                        </span>
+                        <span className="text-[10px] font-bold bg-stone-100 text-stone-600 px-1.5 py-0.5 rounded">
+                          52주 중 {absStats.yearlyAbsences}회
+                        </span>
+                      </div>
+                    )}
                   </div>
                 </div>
                 
-                <div className="flex items-center">
+                <div className="flex items-center shrink-0">
                   <div className="flex space-x-1.5 mr-3">
                     <button onClick={(e) => handleCall(e, student.phone)} className="p-1.5 bg-emerald-50 text-emerald-600 rounded-full hover:bg-emerald-100 transition-colors shadow-sm" title="전화걸기"><Phone size={14} /></button>
                     <button onClick={(e) => handleMessage(e, student.phone)} className="p-1.5 bg-amber-50 text-amber-600 rounded-full hover:bg-amber-100 transition-colors shadow-sm" title="문자보내기"><MessageCircle size={14} /></button>
@@ -214,7 +360,6 @@ export default function StudentList({ userRole, currentUser, students, setStuden
                 </div>
               </div>
 
-              {/* ⭐ 재적 인원 탭에서는 숨김 처리 완료 */}
               {listTab !== 'enrolled' && (
                 <div className="flex justify-end space-x-2 mt-3 pt-3 border-t border-stone-50">
                     {listTab === 'pending' && userRole === '교사' && (

@@ -1,14 +1,14 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { ChevronRight, CalendarCheck, Users, Clock, AlertCircle, Phone, MessageCircle, FileText, BarChart2, BookOpen } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { ChevronRight, ChevronDown, ChevronUp, CalendarCheck, Users, Clock, AlertCircle, Phone, MessageCircle, FileText, BarChart2 } from 'lucide-react';
 import { supabase } from '../supabase';
 
 export default function Dashboard({
   userRole = '담당목사',
   currentUser = { name: '차창현' },
-  students = PREVIEW_STUDENTS,
-  allStudents = PREVIEW_STUDENTS,
+  students = [],
+  allStudents = [],
   attendance = {},
-  sundayAttendance = PREVIEW_SUNDAY_ATTENDANCE,
+  sundayAttendance = {},
   sundayDate = '2026-11-22',
   teachers = [],
   duties = [],
@@ -23,8 +23,8 @@ export default function Dashboard({
   monthBirthdays = [],
   eventStudents = [],
   openBannerModal = () => {},
+  logs = [],
 }) {
-  // ⭐ [신규] 무조건 한국 시간(KST)을 반환하는 함수
   const getKSTToday = () => {
     const curr = new Date();
     const utc = curr.getTime() + (curr.getTimezoneOffset() * 60 * 1000);
@@ -41,6 +41,11 @@ export default function Dashboard({
 
   const [statPeriod, setStatPeriod] = useState('weekly'); 
   const [localAttHistory, setLocalAttHistory] = useState([]); 
+  const [yearlyAttHistory, setYearlyAttHistory] = useState([]); 
+
+  // ⭐ [신규] 결석자 리스트 접기/펼치기 상태 (기본 접힘)
+  const [isAbsentOpen, setIsAbsentOpen] = useState(false);
+  const [isConsecutiveOpen, setIsConsecutiveOpen] = useState(false);
   
   const [customStart, setCustomStart] = useState(() => {
     const d = getKSTToday();
@@ -51,7 +56,7 @@ export default function Dashboard({
     return getLocalYYYYMMDD();
   });
   
-  const today = getKSTToday(); // ⭐ 한국 시간 적용
+  const today = getKSTToday();
   const currentActualMonth = today.getMonth() + 1;
   const [selectedMonth, setSelectedMonth] = useState(currentActualMonth);
   
@@ -64,9 +69,100 @@ export default function Dashboard({
   const displayDate = isNaN(d) ? '최근 주일' : `${d.getMonth() + 1}월 ${d.getDate()}일`;
 
   const absentStudents = students.filter(s => sundayAttendance && sundayAttendance[s.id] === '결석');
-  const consecutiveAbsentees = students.filter(s => s.consecutiveAbsences >= 3);
 
-  // ⭐ [수정] 기간 필터링 + 페이지네이션을 적용하여 Supabase 1,000행 제한으로 인한 최신 출석 누락 방지
+  const hasVisitedThisWeek = (studentId) => {
+    if (!logs || logs.length === 0 || !sundayDate) return false;
+    return logs.some(l => String(l.studentId) === String(studentId) && l.date >= sundayDate);
+  };
+
+  // 올해 전체(52주) 출석 데이터 조회
+  useEffect(() => {
+    const fetchYearlyHistory = async () => {
+      if (!students || students.length === 0) return;
+
+      const studentIds = students.map(s => s.id);
+      const targetYear = sundayDate ? sundayDate.substring(0, 4) : String(getKSTToday().getFullYear());
+      const startOfYear = `${targetYear}-01-01`;
+      const endOfRange = sundayDate || getLocalYYYYMMDD();
+
+      const pageSize = 1000;
+      let allRows = [];
+      let from = 0;
+
+      try {
+        while (true) {
+          const { data, error } = await supabase
+            .from('attendance')
+            .select('attendance_date, status, student_id')
+            .in('student_id', studentIds)
+            .gte('attendance_date', startOfYear)
+            .lte('attendance_date', endOfRange)
+            .order('attendance_date', { ascending: false })
+            .order('student_id', { ascending: true })
+            .range(from, from + pageSize - 1);
+
+          if (error) {
+            console.error('연간 출석 데이터 조회 오류:', error);
+            break;
+          }
+          if (!data || data.length === 0) break;
+
+          allRows = allRows.concat(data);
+          if (data.length < pageSize) break;
+          from += pageSize;
+        }
+
+        setYearlyAttHistory(allRows);
+      } catch (err) {
+        console.error('연간 출석 조회 중 예외 발생:', err);
+      }
+    };
+
+    fetchYearlyHistory();
+  }, [students, sundayDate, sundayAttendance]);
+
+  // 학생별 연속 결석 수 & 52주 중 누적 결석 수 계산
+  const consecutiveAbsentees = (() => {
+    const recordsByStudent = {};
+
+    yearlyAttHistory.forEach(row => {
+      const sid = String(row.student_id);
+      const dateStr = row.attendance_date ? row.attendance_date.substring(0, 10) : '';
+      if (!dateStr) return;
+      if (!recordsByStudent[sid]) recordsByStudent[sid] = {};
+      if (!recordsByStudent[sid][dateStr]) {
+        recordsByStudent[sid][dateStr] = row.status?.trim();
+      }
+    });
+
+    return students
+      .map(s => {
+        const sid = String(s.id);
+        const dateMap = recordsByStudent[sid] || {};
+        const sortedDates = Object.keys(dateMap).sort((a, b) => b.localeCompare(a));
+
+        const yearlyAbsentCount = sortedDates.filter(dt => dateMap[dt] === '결석').length;
+
+        let consecutiveCount = 0;
+        for (const dt of sortedDates) {
+          if (dateMap[dt] === '결석') {
+            consecutiveCount += 1;
+          } else if (dateMap[dt] === '출석') {
+            break;
+          }
+        }
+
+        return {
+          ...s,
+          calcConsecutiveAbsences: consecutiveCount,
+          calcYearlyAbsences: yearlyAbsentCount,
+        };
+      })
+      .filter(s => s.calcConsecutiveAbsences >= 2)
+      .sort((a, b) => b.calcConsecutiveAbsences - a.calcConsecutiveAbsences || b.calcYearlyAbsences - a.calcYearlyAbsences);
+  })();
+
+  // 출석 추이 데이터 조회 (기간 필터링 + 페이지네이션)
   useEffect(() => {
     const fetchDashboardHistory = async () => {
       if (!students || students.length === 0) return;
@@ -76,7 +172,6 @@ export default function Dashboard({
       let startDateStr = '';
       let endDateStr = '';
 
-      // 선택된 탭(주별/월별/기간지정)에 맞춰 필요한 기간만 정확히 계산
       if (statPeriod === 'weekly') {
         const current = getKSTToday();
         if (current.getDay() !== 0) current.setDate(current.getDate() - current.getDay());
@@ -214,16 +309,16 @@ export default function Dashboard({
         
         const recordsInMonth = relevantAttHistory.filter(r => {
           if (!r.attendance_date) return false;
-          const parts = r.attendance_date.split('-');
+          const parts = r.attendance_date.substring(0, 10).split('-');
           return parseInt(parts[0], 10) === targetYear && parseInt(parts[1], 10) === targetMonth;
         });
         
-        const distinctDates = [...new Set(recordsInMonth.map(r => r.attendance_date))];
+        const distinctDates = [...new Set(recordsInMonth.map(r => r.attendance_date.substring(0, 10)))];
         let totalPresentCount = 0;
         distinctDates.forEach(date => {
            const statusByStudent = {};
            recordsInMonth
-             .filter(r => r.attendance_date === date)
+             .filter(r => r.attendance_date.substring(0, 10) === date)
              .forEach(r => { statusByStudent[String(r.student_id)] = r.status?.trim(); });
            totalPresentCount += Object.values(statusByStudent).filter(st => st === '출석').length;
         });
@@ -257,7 +352,6 @@ export default function Dashboard({
       const weekNum = getWeekOfMonth(dateObj);
       
       const records = relevantAttHistory.filter(r => r.attendance_date && r.attendance_date.substring(0, 10) === dateStr);
-      // 상단 예배 출석 현황(App.jsx)과 동일하게 학생 ID별 최신 상태 기준으로 1명씩 집계
       const statusByStudent = {};
       records.forEach(r => {
         statusByStudent[String(r.student_id)] = r.status?.trim();
@@ -442,39 +536,141 @@ export default function Dashboard({
          </div>
       )}
 
+      {/* ⭐ 최근 주일 결석자 빠른 심방 (접기/펼치기 버튼 적용) */}
       {absentStudents.length > 0 && (
         <div className="bg-white p-5 rounded-2xl shadow-sm border border-stone-100 border-l-4 border-l-rose-400">
-          <h3 className="text-sm font-bold text-stone-800 mb-3 flex items-center"><Users size={16} className="mr-1 text-rose-500" /> 최근 주일 결석자 빠른 심방 ({absentStudents.length}명)</h3>
-          <div className="space-y-3">
-            {absentStudents.map(s => (
-              <div key={s.id} className="flex flex-col bg-[#FFFCF9] p-3 rounded-lg border border-stone-100">
-                <div className="flex justify-between items-center">
-                  <div><p className="text-sm font-bold text-stone-800">{s.name} <span className="text-xs text-stone-500 font-normal">({s.group})</span></p><p className="text-xs text-stone-500 mt-0.5">{s.phone}</p></div>
-                  <div className="flex space-x-2">
-                    <button onClick={() => handleCall(s.phone)} className="p-2 bg-emerald-100 text-emerald-600 rounded-full shadow-sm hover:bg-emerald-200"><Phone size={16} /></button>
-                    <button onClick={() => handleMessage(s.phone)} className="p-2 bg-amber-100 text-amber-600 rounded-full shadow-sm hover:bg-amber-200"><MessageCircle size={16} /></button>
-                    <button onClick={() => openQuickLog(s)} className="p-2 bg-emerald-100 text-emerald-600 rounded-full shadow-sm hover:bg-emerald-200"><FileText size={16} /></button>
-                  </div>
-                </div>
-              </div>
-            ))}
+          <div
+            onClick={() => setIsAbsentOpen(prev => !prev)}
+            className="flex justify-between items-center cursor-pointer select-none"
+          >
+            <h3 className="text-sm font-bold text-stone-800 flex items-center">
+              <Users size={16} className="mr-1.5 text-rose-500 shrink-0" />
+              <span>최근 주일 결석자 빠른 심방 ({absentStudents.length}명)</span>
+            </h3>
+            <div className="flex items-center space-x-2 shrink-0">
+              <span className="text-[10px] font-bold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-full">
+                심방완료 {absentStudents.filter(s => hasVisitedThisWeek(s.id)).length}/{absentStudents.length}
+              </span>
+              <button
+                type="button"
+                className="p-1 bg-stone-100 hover:bg-stone-200 text-stone-500 rounded-full transition-colors"
+                aria-label={isAbsentOpen ? '접기' : '펼치기'}
+              >
+                {isAbsentOpen ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+              </button>
+            </div>
           </div>
+
+          {isAbsentOpen && (
+            <div className="space-y-3 mt-3 pt-3 border-t border-stone-100">
+              {absentStudents.map(s => {
+                const visited = hasVisitedThisWeek(s.id);
+                return (
+                  <div key={s.id} className={`flex flex-col p-3 rounded-lg border ${visited ? 'bg-emerald-50/40 border-emerald-200' : 'bg-[#FFFCF9] border-stone-100'}`}>
+                    <div className="flex justify-between items-center">
+                      <div>
+                        <p className="text-sm font-bold text-stone-800 flex items-center flex-wrap gap-1.5">
+                          {s.name} <span className="text-xs text-stone-500 font-normal">({s.group})</span>
+                          {visited ? (
+                            <span className="text-[10px] font-extrabold bg-emerald-500 text-white px-1.5 py-0.5 rounded-md">심방완료 ✓</span>
+                          ) : (
+                            <span className="text-[10px] font-bold bg-rose-100 text-rose-600 px-1.5 py-0.5 rounded-md">연락필요</span>
+                          )}
+                        </p>
+                        <p className="text-xs text-stone-500 mt-0.5">{s.phone}</p>
+                      </div>
+                      <div className="flex space-x-2">
+                        <button onClick={() => handleCall(s.phone)} className="p-2 bg-emerald-100 text-emerald-600 rounded-full shadow-sm hover:bg-emerald-200"><Phone size={16} /></button>
+                        <button onClick={() => handleMessage(s.phone)} className="p-2 bg-amber-100 text-amber-600 rounded-full shadow-sm hover:bg-amber-200"><MessageCircle size={16} /></button>
+                        <button onClick={() => openQuickLog(s)} className="p-2 bg-emerald-100 text-emerald-600 rounded-full shadow-sm hover:bg-emerald-200"><FileText size={16} /></button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
+      {/* ⭐ 집중 케어 필요 (연속 결석자) (접기/펼치기 버튼 적용) */}
       <div className="bg-white p-5 rounded-2xl shadow-sm border border-stone-100">
-        <h3 className="text-sm font-bold text-stone-800 mb-3 flex items-center"><AlertCircle size={16} className="mr-1 text-rose-500" /> 집중 케어 필요 (연속 결석자)</h3>
-        <div className="space-y-3">
-          {consecutiveAbsentees.length === 0 ? <p className="text-sm text-stone-400 text-center py-2">연속 결석자가 없습니다.</p> : consecutiveAbsentees.map(s => (
-            <div key={s.id} className="flex items-center justify-between bg-rose-50 p-3 rounded-lg border border-rose-100">
-              <div className="flex items-center cursor-pointer" onClick={() => navigateToProfile(s)}>
-                <AlertCircle size={18} className="text-rose-500 mr-2" />
-                <div><p className="text-sm font-bold text-rose-700">{s.name} ({s.group})</p><p className="text-xs text-rose-500">{s.consecutiveAbsences}주 연속 결석</p></div>
-              </div>
-              <button onClick={() => openQuickLog(s)} className="text-xs bg-white text-rose-600 px-3 py-1 rounded shadow-sm font-bold hover:bg-rose-50">심방기록</button>
-            </div>
-          ))}
+        <div
+          onClick={() => setIsConsecutiveOpen(prev => !prev)}
+          className="flex justify-between items-center cursor-pointer select-none"
+        >
+          <h3 className="text-sm font-bold text-stone-800 flex items-center">
+            <AlertCircle size={16} className="mr-1.5 text-rose-500 shrink-0" />
+            <span>집중 케어 필요 (연속 결석자)</span>
+          </h3>
+          <div className="flex items-center space-x-2 shrink-0">
+            <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
+              consecutiveAbsentees.length > 0 ? 'bg-rose-100 text-rose-600' : 'bg-stone-100 text-stone-500'
+            }`}>
+              {consecutiveAbsentees.length}명
+            </span>
+            <button
+              type="button"
+              className="p-1 bg-stone-100 hover:bg-stone-200 text-stone-500 rounded-full transition-colors"
+              aria-label={isConsecutiveOpen ? '접기' : '펼치기'}
+            >
+              {isConsecutiveOpen ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+            </button>
+          </div>
         </div>
+
+        {isConsecutiveOpen && (
+          <div className="space-y-2.5 mt-3 pt-3 border-t border-stone-100">
+            {consecutiveAbsentees.length === 0 ? (
+              <p className="text-sm text-stone-400 text-center py-2">2주 이상 연속 결석자가 없습니다.</p>
+            ) : (
+              consecutiveAbsentees.map(s => {
+                const isSevere = s.calcConsecutiveAbsences >= 3;
+                const visited = hasVisitedThisWeek(s.id);
+                return (
+                  <div
+                    key={s.id}
+                    className={`flex items-center justify-between p-3 rounded-xl border ${
+                      isSevere ? 'bg-rose-50 border-rose-200' : 'bg-amber-50 border-amber-200'
+                    }`}
+                  >
+                    <div className="flex items-center cursor-pointer flex-1 min-w-0 pr-2" onClick={() => navigateToProfile(s)}>
+                      <AlertCircle size={18} className={`${isSevere ? 'text-rose-500' : 'text-amber-500'} mr-2.5 shrink-0`} />
+                      <div className="min-w-0">
+                        <p className={`text-sm font-bold flex items-center flex-wrap gap-1.5 ${isSevere ? 'text-rose-800' : 'text-amber-900'}`}>
+                          {s.name} <span className="text-xs font-normal opacity-75">({s.group})</span>
+                          {visited && (
+                            <span className="text-[10px] font-extrabold bg-emerald-500 text-white px-1.5 py-0.5 rounded-md">심방완료 ✓</span>
+                          )}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                          <span className={`text-[11px] font-extrabold px-2 py-0.5 rounded-md ${
+                            isSevere ? 'bg-rose-500 text-white' : 'bg-amber-500 text-white'
+                          }`}>
+                            {s.calcConsecutiveAbsences}주 연속 결석
+                          </span>
+                          <span className="text-[11px] font-bold bg-white/90 text-stone-700 px-2 py-0.5 rounded-md border border-stone-200">
+                            52주 중 {s.calcYearlyAbsences}회 결석
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => openQuickLog(s)}
+                      className={`text-xs bg-white px-3 py-1.5 rounded-lg shadow-sm font-bold shrink-0 border transition-colors ${
+                        isSevere
+                          ? 'text-rose-600 border-rose-200 hover:bg-rose-100'
+                          : 'text-amber-700 border-amber-200 hover:bg-amber-100'
+                      }`}
+                    >
+                      심방기록
+                    </button>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        )}
       </div>
 
       {/* ⭐ 10분 성경 홍보 배너 */}

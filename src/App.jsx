@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { 
   Church, LogOut, ChevronUp, AlertCircle, CheckCircle2, FileText, 
-  X, Calendar, ClipboardList, UserCircle, Save, Phone, MessageCircle, MessageSquare 
+  X, Calendar, UserCircle, Phone, MessageCircle, MessageSquare, Sparkles 
 } from 'lucide-react';
 
 import { supabase } from './supabase'; 
@@ -17,6 +17,7 @@ import AdminCenter from './components/AdminCenter';
 import SuperAdminCenter from './components/SuperAdminCenter';
 import EventCenter from './components/EventCenter';
 import DevTalkModal from './components/DevTalkModal';
+import StudentBatchImportModal from './components/StudentBatchImportModal';
 
 export default function App() {
   const getKSTToday = () => {
@@ -32,6 +33,36 @@ export default function App() {
     const dd = String(target.getDate()).padStart(2, '0');
     return `${yyyy}-${mm}-${dd}`;
   };
+
+  const formatBirthValue = (val) => {
+    if (!val) return '';
+    const v = String(val).replace(/\D/g, '').slice(0, 8);
+    if (v.length === 8) return `${v.slice(0, 4)}-${v.slice(4, 6)}-${v.slice(6, 8)}`;
+    if (v.length === 6) {
+      const yy = parseInt(v.slice(0, 2), 10);
+      const prefix = yy >= 50 ? '19' : '20';
+      return `${prefix}${v.slice(0, 2)}-${v.slice(2, 4)}-${v.slice(4, 6)}`;
+    }
+    return String(val).trim();
+  };
+
+  const mapStudentRow = (s) => ({
+    ...s,
+    birth: formatBirthValue(s.birth),
+    group: s.class_name,
+    parentsRelation: s.parents_relation || '모',
+    parentsName: s.parents_name || '',
+    parentsPhone: s.parents_phone || '',
+    baptism: s.baptism || '미세례',
+    consecutiveAbsences: s.consecutive_absences,
+    prayer: s.prayer_requests,
+    prayedCount: s.prayed_count || 0,
+    specialEvent: s.special_event || '',
+    status: s.status || '재적',
+    excludeRequest: s.exclude_request || false,
+  });
+
+  const GRADE_OPTIONS = ['중1', '중2', '중3', '고1', '고2', '고3'];
 
   const [currentTab, setCurrentTab] = useState('dashboard');
   const [communityTab, setCommunityTab] = useState('notice');
@@ -72,6 +103,7 @@ export default function App() {
   const [quickLogForm, setQuickLogForm] = useState({ text: '', method: '대면', date: getLocalYYYYMMDD() });
   
   const [editStudentModal, setEditStudentModal] = useState({ isOpen: false, student: null, isNew: false });
+  const [batchImportOpen, setBatchImportOpen] = useState(false);
   const [postModal, setPostModal] = useState({ isOpen: false, post: null });
   const [editDutyModal, setEditDutyModal] = useState({ isOpen: false, duty: null });
   const [myProfileModal, setMyProfileModal] = useState({ isOpen: false, name: '', phone: '', birth: '', email: '' });
@@ -85,7 +117,6 @@ export default function App() {
   const [showScrollTop, setShowScrollTop] = useState(false);
   const [devTalkOpen, setDevTalkOpen] = useState(false); 
 
-  // ⭐ NEW 뱃지 상태 관리
   const [hasNewCommunity, setHasNewCommunity] = useState(false);
   const [hasNewEvent, setHasNewEvent] = useState(false);
 
@@ -124,7 +155,6 @@ export default function App() {
     document.getElementById('main-scroll-area')?.scrollTo({ top: 0, behavior: 'smooth' }); 
   };
 
-  // ⭐ 탭 이동 시 확인 시간 갱신하여 뱃지 지우기
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'auto' });
     document.getElementById('main-scroll-area')?.scrollTo({ top: 0, behavior: 'auto' });
@@ -178,13 +208,13 @@ export default function App() {
   useEffect(() => {
     if (isAuthenticated && visibleStudents.length > 0 && currentTab === 'dashboard') {
       const today = getKSTToday();
+      const todayStr = getLocalYYYYMMDD(today);
       if (today.getDay() === 6) {
-        if (!sessionStorage.getItem('prayerPopupShown')) {
+        if (localStorage.getItem('prayerPopupConfirmedDate') !== todayStr) {
           const studentsWithPrayer = visibleStudents.filter(s => s.prayer && s.prayer.trim() !== '');
           if (studentsWithPrayer.length > 0) {
             const randomStudent = studentsWithPrayer[Math.floor(Math.random() * studentsWithPrayer.length)];
             setPrayerPopup({ isOpen: true, student: randomStudent });
-            sessionStorage.setItem('prayerPopupShown', 'true');
           }
         }
       }
@@ -217,28 +247,16 @@ export default function App() {
       supabase.from('duties').select('*').eq('church_id', churchId).order('duty_date', { ascending: true }), 
       supabase.from('visitation_logs').select('*'),
       supabase.from('church_banners').select('*').eq('church_id', churchId).order('id', { ascending: false }),
-      supabase.from('events').select('created_at').eq('church_id', churchId).order('created_at', { ascending: false }).limit(1) // ⭐ 이벤트 갱신 확인용 데이터 추가
+      supabase.from('events').select('created_at').eq('church_id', churchId).order('created_at', { ascending: false }).limit(1)
     ]);
 
     if (studentsData) {
-      setStudents(studentsData.map(s => ({ 
-        ...s, 
-        group: s.class_name, 
-        parentsName: s.parents_name, 
-        parentsPhone: s.parents_phone, 
-        consecutiveAbsences: s.consecutive_absences, 
-        prayer: s.prayer_requests, 
-        prayedCount: s.prayed_count || 0, 
-        specialEvent: s.special_event || '',
-        status: s.status || '재적',
-        excludeRequest: s.exclude_request || false
-      })));
+      setStudents(studentsData.map(mapStudentRow));
     }
     
     if (postsData) {
       setPosts(postsData.map(p => ({ ...p, type: p.post_type, hasFile: p.has_file, date: p.post_date })));
       
-      // ⭐ 커뮤니티(포스트) 새 글 등록 체크
       if (postsData.length > 0) {
         const lastCheckedCommunity = localStorage.getItem('last_checked_community') || '0';
         const latestPostTime = Math.max(...postsData.map(p => new Date(p.created_at || p.post_date).getTime()));
@@ -248,7 +266,6 @@ export default function App() {
       }
     }
     
-    // ⭐ 행사(이벤트) 새 글 등록 체크
     if (eventsData && eventsData.length > 0) {
       const lastCheckedEvent = localStorage.getItem('last_checked_event') || '0';
       const latestEventTime = new Date(eventsData[0].created_at).getTime();
@@ -509,16 +526,23 @@ export default function App() {
   };
 
   const saveStudentInfo = async () => {
+    if (!editStudentModal.student?.name?.trim()) {
+      showToast('학생 이름을 입력해 주세요.', 'error');
+      return;
+    }
+
     const studentData = { 
         church_id: currentUser.churchId, 
         name: editStudentModal.student.name, 
-        birth: editStudentModal.student.birth, 
+        birth: formatBirthValue(editStudentModal.student.birth), 
         class_name: editStudentModal.student.group, 
         grade: editStudentModal.student.grade, 
         school: editStudentModal.student.school, 
         phone: editStudentModal.student.phone, 
-        parents_name: editStudentModal.student.parentsName, 
-        parents_phone: editStudentModal.student.parentsPhone, 
+        parents_relation: editStudentModal.student.parentsRelation || '모',
+        parents_name: editStudentModal.student.parentsName || '', 
+        parents_phone: editStudentModal.student.parentsPhone || '', 
+        baptism: editStudentModal.student.baptism || '미세례',
         prayer_requests: editStudentModal.student.prayer,
         gender: editStudentModal.student.gender,
         special_event: editStudentModal.student.specialEvent 
@@ -526,10 +550,24 @@ export default function App() {
     
     if (editStudentModal.isNew) {
       const { data, error } = await supabase.from('students').insert([studentData]).select().single();
-      if (!error && data) { setStudents([...students, { ...data, group: data.class_name, parentsName: data.parents_name, parentsPhone: data.parents_phone, consecutiveAbsences: data.consecutive_absences, prayer: data.prayer_requests, prayedCount: 0, specialEvent: data.special_event || '', status: data.status || '재적', excludeRequest: data.exclude_request || false }]); showToast('신규 학생이 등록되었습니다.'); }
+      if (!error && data) {
+        setStudents([...students, mapStudentRow(data)]);
+        showToast('신규 학생이 등록되었습니다.');
+      } else {
+        showToast(`등록 실패: ${error?.message || '오류'}`, 'error');
+        return;
+      }
     } else {
-      const { data, error = null } = await supabase.from('students').update(studentData).eq('id', editStudentModal.student.id).select().single();
-      if (!error && data) { setStudents(students.map(s => s.id === data.id ? { ...data, group: data.class_name, parentsName: data.parents_name, parentsPhone: data.parents_phone, consecutiveAbsences: data.consecutive_absences, prayer: data.prayer_requests, specialEvent: data.special_event || '', status: data.status || '재적', excludeRequest: data.exclude_request || false } : s)); showToast('학생 정보가 업데이트되었습니다.'); }
+      const { data, error } = await supabase.from('students').update(studentData).eq('id', editStudentModal.student.id).select().single();
+      if (!error && data) {
+        const mapped = mapStudentRow(data);
+        setStudents(students.map(s => s.id === data.id ? mapped : s));
+        if (selectedStudent?.id === data.id) setSelectedStudent(mapped);
+        showToast('학생 정보가 업데이트되었습니다.');
+      } else {
+        showToast(`수정 실패: ${error?.message || '오류'}`, 'error');
+        return;
+      }
     }
     closeEditStudent();
   };
@@ -618,8 +656,45 @@ export default function App() {
   const closeQuickLog = () => setQuickLogModal({ isOpen: false, student: null, existingLog: null });
   
   const openEditStudent = (student, isNew = false) => {
-    if(isNew) setEditStudentModal({ isOpen: true, isNew: true, student: { id: Date.now(), name: '', birth: '', group: userRole === '교사' ? currentUser.group : '1반', grade: '', school: '', phone: '', parentsName: '', parentsPhone: '', prayer: '', points: 0, consecutiveAbsences: 0, gender: '남', specialEvent: '' } });
-    else setEditStudentModal({ isOpen: true, isNew: false, student: { ...student } });
+    if (isNew) {
+      const defaultGrp = userRole === '교사'
+        ? currentUser.group
+        : (visibleGroups.find(g => g !== '전체') || '1반');
+      setEditStudentModal({
+        isOpen: true,
+        isNew: true,
+        student: {
+          id: Date.now(),
+          name: '',
+          birth: '',
+          group: defaultGrp,
+          grade: '중1',
+          school: '',
+          phone: '',
+          parentsRelation: '모',
+          parentsName: '',
+          parentsPhone: '',
+          baptism: '미세례',
+          prayer: '',
+          points: 0,
+          consecutiveAbsences: 0,
+          gender: '남',
+          specialEvent: ''
+        }
+      });
+    } else {
+      setEditStudentModal({
+        isOpen: true,
+        isNew: false,
+        student: {
+          ...student,
+          birth: formatBirthValue(student.birth),
+          parentsRelation: student.parentsRelation || '모',
+          parentsPhone: student.parentsPhone || '',
+          baptism: student.baptism || '미세례',
+        }
+      });
+    }
   };
   const closeEditStudent = () => setEditStudentModal({ isOpen: false, student: null, isNew: false });
 
@@ -631,7 +706,7 @@ export default function App() {
       if (v.length > 6) value = `${v.slice(0, 4)}-${v.slice(4, 6)}-${v.slice(6)}`;
       else if (v.length > 4) value = `${v.slice(0, 4)}-${v.slice(4)}`;
       else value = v;
-    } else if (name === 'phone') {
+    } else if (name === 'phone' || name === 'parentsPhone') {
       let v = value.replace(/\D/g, ''); 
       if (v.length > 11) v = v.substring(0, 11); 
       if (v.length > 7) value = `${v.slice(0, 3)}-${v.slice(3, 7)}-${v.slice(7)}`;
@@ -702,7 +777,20 @@ export default function App() {
           
           {currentTab === 'attendance' && <Attendance userRole={userRole} currentUser={currentUser} students={visibleStudents} attendance={attendance} teachers={teachers} uniqueGroups={visibleGroups} handleAttendance={handleAttendance} handleAllPresent={handleAllPresent} showToast={showToast} selectedAttDate={selectedAttDate} setSelectedAttDate={setSelectedAttDate} fetchAttendanceByDate={fetchAttendanceByDate} />}
           
-          {currentTab === 'students' && <StudentList userRole={userRole} currentUser={currentUser} students={listStudents} setStudents={setStudents} studentSearch={studentSearch} setStudentSearch={setStudentSearch} openEditStudent={openEditStudent} navigateToProfile={navigateToProfile} logs={logs} />}
+          {currentTab === 'students' && (
+            <StudentList
+              userRole={userRole}
+              currentUser={currentUser}
+              students={listStudents}
+              setStudents={setStudents}
+              studentSearch={studentSearch}
+              setStudentSearch={setStudentSearch}
+              openEditStudent={openEditStudent}
+              openBatchImport={() => setBatchImportOpen(true)}
+              navigateToProfile={navigateToProfile}
+              logs={logs}
+            />
+          )}
           
           {currentTab === 'community' && <Community userRole={userRole} currentUser={currentUser} posts={posts} setPosts={setPosts} duties={duties} setDuties={setDuties} communityTab={communityTab} setCommunityTab={setCommunityTab} showToast={showToast} setPostModal={setPostModal} students={visibleStudents} setStudents={setStudents} />}
           {currentTab === 'profile' && <Profile selectedStudent={selectedStudent} logs={logs} setLogs={setLogs} setCurrentTab={setCurrentTab} openEditStudent={openEditStudent} showToast={showToast} openQuickLog={openQuickLog} />}
@@ -714,6 +802,19 @@ export default function App() {
             <p className="text-[10px] text-stone-400 font-medium tracking-tight">Copyright ⓒ 2026 NGM. All right reserved.</p>
           </div>
         </div>
+
+        {/* 신입생 자동 매핑 · 일괄 등록 모달 */}
+        <StudentBatchImportModal
+          isOpen={batchImportOpen}
+          onClose={() => setBatchImportOpen(false)}
+          currentUser={currentUser}
+          userRole={userRole}
+          visibleGroups={visibleGroups}
+          onImportSuccess={(insertedRows) => {
+            setStudents(prev => [...prev, ...insertedRows.map(mapStudentRow)]);
+          }}
+          showToast={showToast}
+        />
 
         {myProfileModal.isOpen && (
           <div className="fixed inset-0 z-9999 flex items-center justify-center bg-black/50 p-4">
@@ -768,8 +869,41 @@ export default function App() {
                   </div>
                 </div>
                 <div>
-                  <label className="text-[10px] font-bold text-stone-500 mb-1">심방 내용</label>
-                  <textarea value={quickLogForm.text} onChange={(e) => setQuickLogForm({...quickLogForm, text: e.target.value})} className="w-full text-sm p-3 bg-stone-50 rounded-xl border border-stone-200 h-24 resize-none" autoFocus />
+                  <label className="text-[10px] font-bold text-stone-500 mb-1.5 block">빠른 사유 태그 (터치해서 추가)</label>
+                  <div className="flex flex-wrap gap-1.5 mb-2.5">
+                    {['#시험기간', '#아픔/병원', '#가족여행', '#학원/보충', '#단순결석', '#연락두절', '#부재중'].map(tag => {
+                      const isSelected = quickLogForm.text.includes(tag);
+                      return (
+                        <button
+                          key={tag}
+                          type="button"
+                          onClick={() => {
+                            setQuickLogForm(prev => {
+                              if (prev.text.includes(tag)) {
+                                return { ...prev, text: prev.text.replace(tag, '').replace(/\s+/g, ' ').trim() };
+                              }
+                              return { ...prev, text: prev.text ? `${prev.text} ${tag}` : tag };
+                            });
+                          }}
+                          className={`text-[11px] font-bold px-2 py-1 rounded-lg border transition-colors ${
+                            isSelected
+                              ? 'bg-emerald-500 text-white border-emerald-500'
+                              : 'bg-stone-50 text-stone-600 border-stone-200 hover:bg-emerald-50 hover:text-emerald-600'
+                          }`}
+                        >
+                          {tag}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <label className="text-[10px] font-bold text-stone-500 mb-1 block">심방 내용</label>
+                  <textarea
+                    value={quickLogForm.text}
+                    onChange={(e) => setQuickLogForm({...quickLogForm, text: e.target.value})}
+                    placeholder="태그를 선택하거나 간단한 통화/카톡 내용을 기록해 주세요."
+                    className="w-full text-sm p-3 bg-stone-50 rounded-xl border border-stone-200 h-24 resize-none"
+                    autoFocus
+                  />
                 </div>
                 <div className="flex space-x-2 pt-2">
                   <button onClick={closeQuickLog} className="flex-1 py-2.5 bg-stone-100 text-stone-600 text-sm font-bold rounded-xl">취소</button>
@@ -806,6 +940,7 @@ export default function App() {
           </div>
         )}
         
+        {/* 학생 상세 정보 입력 모달 (학년 중1~고3 드롭다운 + 세례 유무 + 부모 연락처) */}
         {editStudentModal.isOpen && editStudentModal.student && (
           <div className="fixed inset-0 z-9999 flex items-center justify-center bg-black/50 p-4">
             <div className="bg-white w-full max-w-sm rounded-2xl shadow-xl overflow-hidden animate-in zoom-in-95 duration-200 flex flex-col max-h-[90vh]">
@@ -814,22 +949,52 @@ export default function App() {
                   <UserCircle size={22} className="mr-2 text-emerald-500" />
                   학생 상세 정보
                 </h3>
-                <button onClick={closeEditStudent} className="text-stone-400 bg-stone-100 rounded-full p-1 hover:bg-stone-200 transition-colors">
-                  <X size={20} />
-                </button>
+                <div className="flex items-center space-x-2">
+                  {editStudentModal.isNew && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        closeEditStudent();
+                        setBatchImportOpen(true);
+                      }}
+                      className="flex items-center text-[11px] bg-indigo-50 text-indigo-600 border border-indigo-200 px-2.5 py-1 rounded-lg font-bold hover:bg-indigo-100 transition-colors"
+                    >
+                      <Sparkles size={12} className="mr-1" /> 파일/사진 일괄등록
+                    </button>
+                  )}
+                  <button onClick={closeEditStudent} className="text-stone-400 bg-stone-100 rounded-full p-1 hover:bg-stone-200 transition-colors">
+                    <X size={20} />
+                  </button>
+                </div>
               </div>
               
               <div className="p-5 overflow-y-auto flex-1 space-y-4">
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="col-span-2 flex space-x-3">
+                <div className="grid grid-cols-2 gap-3.5">
+                  <div className="col-span-2 flex space-x-2">
                     <div className="flex-1">
                       <label className="text-xs font-bold text-stone-600 mb-1 block">이름</label>
                       <input type="text" name="name" value={editStudentModal.student.name} onChange={handleEditChange} className="w-full bg-stone-50 border border-stone-200 rounded-lg p-2.5 text-sm outline-none focus:border-emerald-400 transition-colors" />
                     </div>
+                    <div className="w-24">
+                      <label className="text-xs font-bold text-stone-600 mb-1 block">성별</label>
+                      <div className="grid grid-cols-2 bg-stone-100 p-1 rounded-lg h-[42px]">
+                        {['남', '여'].map(g => (
+                          <button
+                            key={g}
+                            type="button"
+                            onClick={() => setEditStudentModal(prev => ({ ...prev, student: { ...prev.student, gender: g } }))}
+                            className={`text-xs font-bold rounded-md transition-colors ${editStudentModal.student.gender === g ? 'bg-white text-emerald-600 shadow-sm' : 'text-stone-500'}`}
+                          >
+                            {g}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
                   </div>
+
                   <div>
                     <label className="text-xs font-bold text-stone-600 mb-1 block">생년월일 (YYYY-MM-DD)</label>
-                    <input type="text" name="birth" value={editStudentModal.student.birth} onChange={handleEditChange} className="w-full bg-stone-50 border border-stone-200 rounded-lg p-2.5 text-sm outline-none focus:border-emerald-400 transition-colors" />
+                    <input type="text" name="birth" value={editStudentModal.student.birth} onChange={handleEditChange} placeholder="2012-03-15" className="w-full bg-stone-50 border border-stone-200 rounded-lg p-2.5 text-sm outline-none focus:border-emerald-400 transition-colors" />
                   </div>
                   <div>
                     <label className="text-xs font-bold text-stone-600 mb-1 block">소속 반</label>
@@ -837,10 +1002,39 @@ export default function App() {
                       {visibleGroups.filter(g => g !== '전체').map(g => <option key={g} value={g}>{g}</option>)}
                     </select>
                   </div>
+
                   <div>
                     <label className="text-xs font-bold text-stone-600 mb-1 block">학년</label>
-                    <input type="text" name="grade" value={editStudentModal.student.grade} onChange={handleEditChange} className="w-full bg-stone-50 border border-stone-200 rounded-lg p-2.5 text-sm outline-none focus:border-emerald-400 transition-colors" />
+                    <select
+                      name="grade"
+                      value={editStudentModal.student.grade || ''}
+                      onChange={handleEditChange}
+                      className="w-full bg-stone-50 border border-stone-200 rounded-lg p-2.5 text-sm font-bold text-stone-700 outline-none focus:border-emerald-400 transition-colors"
+                    >
+                      <option value="">선택</option>
+                      {editStudentModal.student.grade && !GRADE_OPTIONS.includes(editStudentModal.student.grade) && (
+                        <option value={editStudentModal.student.grade}>{editStudentModal.student.grade}</option>
+                      )}
+                      {GRADE_OPTIONS.map(g => (
+                        <option key={g} value={g}>{g}</option>
+                      ))}
+                    </select>
                   </div>
+                  <div>
+                    <label className="text-xs font-bold text-stone-600 mb-1 block">세례 유무</label>
+                    <select
+                      name="baptism"
+                      value={editStudentModal.student.baptism || '미세례'}
+                      onChange={handleEditChange}
+                      className="w-full bg-stone-50 border border-stone-200 rounded-lg p-2.5 text-sm font-bold text-stone-700 outline-none focus:border-emerald-400 transition-colors"
+                    >
+                      <option value="미세례">미세례</option>
+                      <option value="유아세례">유아세례</option>
+                      <option value="입교">입교</option>
+                      <option value="세례">세례</option>
+                    </select>
+                  </div>
+
                   <div className="col-span-2">
                     <label className="text-xs font-bold text-stone-600 mb-1 block">학교</label>
                     <input type="text" name="school" value={editStudentModal.student.school || ''} onChange={handleEditChange} className="w-full bg-stone-50 border border-stone-200 rounded-lg p-2.5 text-sm outline-none focus:border-emerald-400 transition-colors" />
@@ -854,13 +1048,55 @@ export default function App() {
                   <div className="col-span-2">
                     <label className="text-xs font-bold text-stone-600 mb-1 block">학생 연락처</label>
                     <div className="flex items-center space-x-2">
-                      <input type="text" name="phone" value={editStudentModal.student.phone} onChange={handleEditChange} className="flex-1 bg-stone-50 border border-stone-200 rounded-lg p-2.5 text-sm outline-none focus:border-emerald-400 transition-colors" />
+                      <input type="text" name="phone" value={editStudentModal.student.phone} onChange={handleEditChange} placeholder="010-0000-0000" className="flex-1 bg-stone-50 border border-stone-200 rounded-lg p-2.5 text-sm outline-none focus:border-emerald-400 transition-colors" />
                       <a href={`tel:${editStudentModal.student.phone}`} className="p-2.5 bg-emerald-100 text-emerald-600 rounded-lg hover:bg-emerald-200 transition-colors shadow-sm"><Phone size={18} /></a>
                       <a href={`sms:${editStudentModal.student.phone}`} className="p-2.5 bg-amber-100 text-amber-600 rounded-lg hover:bg-amber-200 transition-colors shadow-sm"><MessageCircle size={18} /></a>
                     </div>
                   </div>
 
-                  <div className="col-span-2 mt-2">
+                  <div className="col-span-2">
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-xs font-bold text-stone-600 flex items-center">
+                        부모 연락처
+                        <span className="ml-1.5 text-[10px] font-extrabold bg-amber-100 text-amber-700 px-1.5 py-0.5 rounded">
+                          {editStudentModal.student.parentsRelation || '모'}
+                        </span>
+                      </label>
+                      <div className="flex space-x-1 bg-stone-100 p-0.5 rounded-lg">
+                        {['모', '부', '보호자'].map(rel => (
+                          <button
+                            key={rel}
+                            type="button"
+                            onClick={() => setEditStudentModal(prev => ({
+                              ...prev,
+                              student: { ...prev.student, parentsRelation: rel }
+                            }))}
+                            className={`px-2 py-0.5 text-[10px] font-bold rounded-md transition-colors ${
+                              (editStudentModal.student.parentsRelation || '모') === rel
+                                ? 'bg-amber-500 text-white shadow-sm'
+                                : 'text-stone-500 hover:text-stone-700'
+                            }`}
+                          >
+                            {rel}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="flex items-center space-x-2">
+                      <input
+                        type="text"
+                        name="parentsPhone"
+                        value={editStudentModal.student.parentsPhone || ''}
+                        onChange={handleEditChange}
+                        placeholder="010-0000-0000"
+                        className="flex-1 bg-stone-50 border border-stone-200 rounded-lg p-2.5 text-sm outline-none focus:border-emerald-400 transition-colors"
+                      />
+                      <a href={`tel:${editStudentModal.student.parentsPhone || ''}`} className="p-2.5 bg-emerald-100 text-emerald-600 rounded-lg hover:bg-emerald-200 transition-colors shadow-sm"><Phone size={18} /></a>
+                      <a href={`sms:${editStudentModal.student.parentsPhone || ''}`} className="p-2.5 bg-amber-100 text-amber-600 rounded-lg hover:bg-amber-200 transition-colors shadow-sm"><MessageCircle size={18} /></a>
+                    </div>
+                  </div>
+
+                  <div className="col-span-2 mt-1">
                     <label className="text-xs font-bold text-emerald-700 mb-1 flex items-center bg-emerald-50 py-1.5 px-2 rounded-t-lg border border-emerald-100 border-b-0">
                       <FileText size={14} className="mr-1.5" /> 특이사항 및 기도제목
                     </label>
@@ -869,7 +1105,7 @@ export default function App() {
                       value={editStudentModal.student.prayer || ''} 
                       onChange={handleEditChange} 
                       placeholder="건강 상태, 알레르기, 관심사 또는 기도제목 등을 자유롭게 기록해주세요."
-                      className="w-full bg-[#FFFCF9] border border-emerald-100 rounded-b-lg rounded-tr-lg p-3 text-sm h-32 resize-none outline-none focus:border-emerald-400 transition-colors text-stone-700" 
+                      className="w-full bg-[#FFFCF9] border border-emerald-100 rounded-b-lg rounded-tr-lg p-3 text-sm h-28 resize-none outline-none focus:border-emerald-400 transition-colors text-stone-700" 
                     />
                   </div>
                 </div>
@@ -962,7 +1198,10 @@ export default function App() {
                 <p className="text-sm text-stone-700 whitespace-pre-wrap leading-relaxed">{prayerPopup.student.prayer}</p>
               </div>
               <button 
-                onClick={() => setPrayerPopup({ isOpen: false, student: null })} 
+                onClick={() => {
+                  localStorage.setItem('prayerPopupConfirmedDate', getLocalYYYYMMDD());
+                  setPrayerPopup({ isOpen: false, student: null });
+                }} 
                 className="w-full bg-emerald-500 text-white py-3.5 rounded-xl font-bold shadow-sm hover:bg-emerald-600 transition-colors"
               >
                 기도했습니다
@@ -988,7 +1227,6 @@ export default function App() {
           showToast={showToast} 
         />
 
-        {/* ⭐ 하단 네비게이션에 뱃지 상태 넘겨주기 */}
         <BottomNav 
           currentTab={currentTab} 
           setCurrentTab={setCurrentTab} 

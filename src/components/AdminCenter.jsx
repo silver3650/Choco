@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Settings, Church, MapPin, Save, Plus, UserCog, Check, X, Edit, Trash2 } from 'lucide-react';
+import { Settings, Church, MapPin, Save, UserCog, Check, X, Edit, Trash2 } from 'lucide-react';
 import { supabase } from '../supabase';
 
 export default function AdminCenter({ 
@@ -23,6 +23,7 @@ export default function AdminCenter({
 
   const [adminView, setAdminView] = useState('stats');
   const [statPeriod, setStatPeriod] = useState('weekly');
+  const [statsRefreshKey, setStatsRefreshKey] = useState(0);
   const [batchGroup, setBatchGroup] = useState('1반');
   const [selectedStudentIds, setSelectedStudentIds] = useState([]);
   
@@ -80,25 +81,78 @@ export default function AdminCenter({
     (batchFilterGender === '전체' || s.gender === batchFilterGender)
   );
 
+  // 기간 필터링 + 1,000행 페이지네이션 적용
   useEffect(() => {
-    if (adminView === 'stats' && students.length > 0) {
-      const fetchHistory = async () => {
-        const studentIds = students.map(s => s.id);
-        const { data, error } = await supabase.from('attendance')
-          .select('attendance_date, status, student_id')
-          .in('student_id', studentIds);
-        if (!error && data) {
-          setAttHistory(data);
+    if (adminView !== 'stats' || !students || students.length === 0) return;
+    if (statPeriod === 'custom' && (!customStart || !customEnd)) return;
+
+    const fetchHistory = async () => {
+      const studentIds = students.map(s => s.id);
+      let startDateStr = '';
+      let endDateStr = '';
+
+      if (statPeriod === 'weekly') {
+        const current = getKSTToday();
+        if (current.getDay() !== 0) current.setDate(current.getDate() - current.getDay());
+        const start = new Date(current);
+        start.setDate(current.getDate() - (4 * 7));
+        startDateStr = getLocalYYYYMMDD(start);
+        endDateStr = getLocalYYYYMMDD(current);
+      } else if (statPeriod === 'monthly') {
+        const now = getKSTToday();
+        const start = new Date(now.getFullYear(), now.getMonth() - 3, 1);
+        const end = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+        startDateStr = getLocalYYYYMMDD(start);
+        endDateStr = getLocalYYYYMMDD(end);
+      } else if (statPeriod === 'custom') {
+        startDateStr = customStart;
+        endDateStr = customEnd;
+      }
+
+      const pageSize = 1000;
+      let allRows = [];
+      let from = 0;
+
+      try {
+        while (true) {
+          let query = supabase
+            .from('attendance')
+            .select('attendance_date, status, student_id')
+            .in('student_id', studentIds)
+            .order('attendance_date', { ascending: false })
+            .order('student_id', { ascending: true })
+            .range(from, from + pageSize - 1);
+
+          if (startDateStr) query = query.gte('attendance_date', startDateStr);
+          if (endDateStr) query = query.lte('attendance_date', endDateStr);
+
+          const { data, error } = await query;
+          if (error) {
+            console.error('관리자 출석 통계 조회 오류:', error);
+            break;
+          }
+          if (!data || data.length === 0) break;
+
+          allRows = allRows.concat(data);
+          if (data.length < pageSize) break;
+          from += pageSize;
         }
-      };
-      fetchHistory();
-    }
-  }, [adminView, students]);
+
+        setAttHistory(allRows);
+      } catch (err) {
+        console.error('관리자 출석 통계 조회 예외:', err);
+      }
+    };
+
+    fetchHistory();
+  }, [adminView, students, statPeriod, customStart, customEnd, statsRefreshKey]);
 
   const getWeekOfMonth = (date) => Math.floor((date.getDate() - 1) / 7) + 1;
 
   const statsData = (() => {
     const today = getKSTToday(); 
+    const visibleStudentIds = students.map(s => String(s.id));
+    const relevantAttHistory = attHistory.filter(r => visibleStudentIds.includes(String(r.student_id)));
     
     if (statPeriod === 'monthly') {
       let monthStats = [];
@@ -107,16 +161,20 @@ export default function AdminCenter({
         const targetMonth = targetDate.getMonth() + 1;
         const targetYear = targetDate.getFullYear();
         
-        const recordsInMonth = attHistory.filter(r => {
+        const recordsInMonth = relevantAttHistory.filter(r => {
           if (!r.attendance_date) return false;
-          const parts = r.attendance_date.split('-');
+          const parts = r.attendance_date.substring(0, 10).split('-');
           return parseInt(parts[0], 10) === targetYear && parseInt(parts[1], 10) === targetMonth;
         });
         
-        const distinctDates = [...new Set(recordsInMonth.map(r => r.attendance_date))];
+        const distinctDates = [...new Set(recordsInMonth.map(r => r.attendance_date.substring(0, 10)))];
         let totalPresent = 0;
         distinctDates.forEach(date => {
-           totalPresent += recordsInMonth.filter(r => r.attendance_date === date && r.status === '출석').length;
+          const statusByStudent = {};
+          recordsInMonth
+            .filter(r => r.attendance_date.substring(0, 10) === date)
+            .forEach(r => { statusByStudent[String(r.student_id)] = r.status?.trim(); });
+          totalPresent += Object.values(statusByStudent).filter(st => st === '출석').length;
         });
         
         const avgPresent = distinctDates.length > 0 ? Math.round(totalPresent / distinctDates.length) : 0;
@@ -146,8 +204,14 @@ export default function AdminCenter({
       const month = dateObj.getMonth() + 1;
       const dateNum = dateObj.getDate();
       const weekNum = getWeekOfMonth(dateObj);
-      const records = attHistory.filter(r => r.attendance_date === dateStr);
-      const present = records.filter(r => r.status === '출석').length;
+
+      const records = relevantAttHistory.filter(r => r.attendance_date && r.attendance_date.substring(0, 10) === dateStr);
+      const statusByStudent = {};
+      records.forEach(r => {
+        statusByStudent[String(r.student_id)] = r.status?.trim();
+      });
+      const present = Object.values(statusByStudent).filter(st => st === '출석').length;
+
       return {
           label: `${month}월${weekNum}주`,
           subLabel: `(${month}/${dateNum})`,
@@ -178,13 +242,205 @@ export default function AdminCenter({
     if (error) { showToast("반 배정 업데이트에 실패했습니다.", "error"); return; }
     if (!data || data.length === 0) { alert("RLS 보안 규칙에 의해 업데이트가 차단되었습니다."); return; }
 
-    // 부모 컴포넌트(App.jsx)의 상태 업데이트
     setStudents(prev => prev.map(s => selectedStudentIds.includes(s.id) ? { ...s, group: batchGroup, class_name: batchGroup } : s));
     setSelectedStudentIds([]);
     showToast(`선택된 ${selectedStudentIds.length}명의 학생이 ${batchGroup}(으)로 이동되었습니다.`);
   };
 
-  // ⭐ [신규] 학생 일괄 재적제외 처리 로직 추가
+  // ⭐ [수정] 일괄 진급 (+1학년) & 고3 졸업(재적제외) 자동 처리
+  const handleBatchPromote = async () => {
+    if (selectedStudentIds.length === 0) {
+      showToast("진급할 학생을 먼저 선택해주세요.", "error");
+      return;
+    }
+
+    const selectedStudents = students.filter(s => selectedStudentIds.includes(s.id));
+    const updatesByNextGrade = {};
+    const graduatingIds = [];
+    const skippedStudents = [];
+    const transitionExamples = new Set();
+
+    selectedStudents.forEach(s => {
+      if (s.grade === '고3') {
+        graduatingIds.push(s.id);
+        transitionExamples.add('고3 → 졸업(재적제외)');
+        return;
+      }
+
+      const idx = gradeOrder.indexOf(s.grade);
+      if (idx === -1 || idx >= gradeOrder.length - 1) {
+        skippedStudents.push(s.name);
+        return;
+      }
+
+      const nextGrade = gradeOrder[idx + 1];
+      if (!updatesByNextGrade[nextGrade]) updatesByNextGrade[nextGrade] = [];
+      updatesByNextGrade[nextGrade].push(s.id);
+      transitionExamples.add(`${s.grade} → ${nextGrade}`);
+    });
+
+    const promoteCount = selectedStudents.length - skippedStudents.length - graduatingIds.length;
+    const totalTargetCount = promoteCount + graduatingIds.length;
+
+    if (totalTargetCount === 0) {
+      showToast("진급 가능한 학생이 없습니다. (청년 또는 학년 미상)", "error");
+      return;
+    }
+
+    const previewText = Array.from(transitionExamples).join(', ');
+    const gradNotice = graduatingIds.length > 0
+      ? `\n* 고3 ${graduatingIds.length}명은 졸업으로 자동 '재적제외' 처리됩니다.`
+      : '';
+    const skipNotice = skippedStudents.length > 0
+      ? `\n* 제외(${skippedStudents.length}명): ${skippedStudents.join(', ')} (청년/학년 미상)`
+      : '';
+
+    if (!window.confirm(`선택한 ${totalTargetCount}명의 학생을 진급(졸업) 처리하시겠습니까?\n[${previewText}]${gradNotice}${skipNotice}`)) {
+      return;
+    }
+
+    try {
+      const tasks = Object.entries(updatesByNextGrade).map(([nextGrade, ids]) =>
+        supabase.from('students').update({ grade: nextGrade }).in('id', ids).select()
+      );
+
+      if (graduatingIds.length > 0) {
+        tasks.push(
+          supabase
+            .from('students')
+            .update({ status: '재적제외', exclude_request: false })
+            .in('id', graduatingIds)
+            .select()
+        );
+      }
+
+      const results = await Promise.all(tasks);
+      const hasError = results.some(r => r.error);
+      if (hasError) {
+        showToast("진급 처리 중 오류가 발생했습니다.", "error");
+        return;
+      }
+
+      const updatedGradeMap = {};
+      const graduatedSet = new Set();
+
+      results.forEach(r => {
+        (r.data || []).forEach(row => {
+          if (row.status === '재적제외') {
+            graduatedSet.add(row.id);
+          } else {
+            updatedGradeMap[row.id] = row.grade;
+          }
+        });
+      });
+
+      const totalUpdated = Object.keys(updatedGradeMap).length + graduatedSet.size;
+      if (totalUpdated === 0) {
+        alert("RLS 보안 규칙에 의해 업데이트가 차단되었습니다.");
+        return;
+      }
+
+      setStudents(prev =>
+        prev.map(s => {
+          if (graduatedSet.has(s.id)) {
+            return { ...s, status: '재적제외', excludeRequest: false };
+          }
+          if (updatedGradeMap[s.id]) {
+            return { ...s, grade: updatedGradeMap[s.id] };
+          }
+          return s;
+        })
+      );
+      setSelectedStudentIds([]);
+
+      if (graduatedSet.size > 0 && Object.keys(updatedGradeMap).length > 0) {
+        showToast(`${Object.keys(updatedGradeMap).length}명 진급, 고3 ${graduatedSet.size}명 졸업(재적제외) 처리되었습니다.`);
+      } else if (graduatedSet.size > 0) {
+        showToast(`고3 ${graduatedSet.size}명이 졸업(재적제외) 처리되었습니다.`);
+      } else {
+        showToast(`${Object.keys(updatedGradeMap).length}명의 학생이 진급 처리되었습니다.`);
+      }
+    } catch (err) {
+      console.error('일괄 진급 처리 예외:', err);
+      showToast("진급 처리 중 오류가 발생했습니다.", "error");
+    }
+  };
+
+  // ⭐ [신규] 진급 되돌리기 (-1학년) 처리
+  const handleBatchDemote = async () => {
+    if (selectedStudentIds.length === 0) {
+      showToast("학년을 되돌릴 학생을 먼저 선택해주세요.", "error");
+      return;
+    }
+
+    const selectedStudents = students.filter(s => selectedStudentIds.includes(s.id));
+    const updatesByPrevGrade = {};
+    const skippedStudents = [];
+    const transitionExamples = new Set();
+
+    selectedStudents.forEach(s => {
+      const idx = gradeOrder.indexOf(s.grade);
+      if (idx <= 0) {
+        skippedStudents.push(s.name);
+        return;
+      }
+      const prevGrade = gradeOrder[idx - 1];
+      if (!updatesByPrevGrade[prevGrade]) updatesByPrevGrade[prevGrade] = [];
+      updatesByPrevGrade[prevGrade].push(s.id);
+      transitionExamples.add(`${s.grade} → ${prevGrade}`);
+    });
+
+    const targetCount = selectedStudents.length - skippedStudents.length;
+    if (targetCount === 0) {
+      showToast("되돌릴 수 있는 학생이 없습니다. (유아 또는 학년 미상)", "error");
+      return;
+    }
+
+    const previewText = Array.from(transitionExamples).join(', ');
+    const skipNotice = skippedStudents.length > 0
+      ? `\n* 제외(${skippedStudents.length}명): ${skippedStudents.join(', ')} (유아/학년 미상)`
+      : '';
+
+    if (!window.confirm(`선택한 ${targetCount}명의 학생을 한 학년 되돌리시겠습니까?\n[${previewText}]${skipNotice}`)) {
+      return;
+    }
+
+    try {
+      const results = await Promise.all(
+        Object.entries(updatesByPrevGrade).map(([prevGrade, ids]) =>
+          supabase.from('students').update({ grade: prevGrade }).in('id', ids).select()
+        )
+      );
+
+      const hasError = results.some(r => r.error);
+      if (hasError) {
+        showToast("학년 되돌리기 중 오류가 발생했습니다.", "error");
+        return;
+      }
+
+      const updatedMap = {};
+      results.forEach(r => {
+        (r.data || []).forEach(row => {
+          updatedMap[row.id] = row.grade;
+        });
+      });
+
+      if (Object.keys(updatedMap).length === 0) {
+        alert("RLS 보안 규칙에 의해 업데이트가 차단되었습니다.");
+        return;
+      }
+
+      setStudents(prev =>
+        prev.map(s => (updatedMap[s.id] ? { ...s, grade: updatedMap[s.id] } : s))
+      );
+      setSelectedStudentIds([]);
+      showToast(`${Object.keys(updatedMap).length}명의 학생 학년이 한 단계 되돌려졌습니다.`);
+    } catch (err) {
+      console.error('일괄 학년 되돌리기 예외:', err);
+      showToast("학년 되돌리기 중 오류가 발생했습니다.", "error");
+    }
+  };
+
   const handleBatchExclude = async () => {
     if(selectedStudentIds.length === 0) { showToast("학생을 먼저 선택해주세요.", "error"); return; }
     
@@ -192,7 +448,6 @@ export default function AdminCenter({
       return;
     }
     
-    // DB 업데이트: status 변경 및 exclude_request 초기화
     const { data, error } = await supabase.from('students')
       .update({ status: '재적제외', exclude_request: false })
       .in('id', selectedStudentIds)
@@ -201,7 +456,6 @@ export default function AdminCenter({
     if (error) { showToast("재적제외 처리에 실패했습니다.", "error"); return; }
     if (!data || data.length === 0) { alert("RLS 보안 규칙에 의해 업데이트가 차단되었습니다."); return; }
 
-    // 부모 컴포넌트(App.jsx)의 상태 업데이트 (App.jsx에서 알아서 필터링됨)
     setStudents(prev => prev.map(s => selectedStudentIds.includes(s.id) ? { ...s, status: '재적제외', excludeRequest: false } : s));
     setSelectedStudentIds([]);
     showToast(`선택된 ${selectedStudentIds.length}명의 학생이 일괄 재적제외 처리되었습니다.`);
@@ -428,7 +682,20 @@ export default function AdminCenter({
             </div>
           </div>
           {statPeriod === 'custom' && (
-            <div className="mb-4 p-3 bg-emerald-50/50 border border-emerald-100 rounded-xl flex items-center justify-between"><div className="flex items-center space-x-2 text-xs"><input type="date" value={customStart} onChange={e => setCustomStart(e.target.value)} className="bg-white border rounded p-1" /><span>~</span><input type="date" value={customEnd} onChange={e => setCustomEnd(e.target.value)} className="bg-white border rounded p-1" /></div><button className="bg-emerald-500 text-white text-[10px] font-bold px-3 py-1.5 rounded-lg">조회</button></div>
+            <div className="mb-4 p-3 bg-emerald-50/50 border border-emerald-100 rounded-xl flex items-center justify-between">
+              <div className="flex items-center space-x-2 text-xs">
+                <input type="date" value={customStart} onChange={e => setCustomStart(e.target.value)} className="bg-white border rounded p-1" />
+                <span>~</span>
+                <input type="date" value={customEnd} onChange={e => setCustomEnd(e.target.value)} className="bg-white border rounded p-1" />
+              </div>
+              <button
+                type="button"
+                onClick={() => setStatsRefreshKey(prev => prev + 1)}
+                className="bg-emerald-500 text-white text-[10px] font-bold px-3 py-1.5 rounded-lg hover:bg-emerald-600 transition-colors"
+              >
+                조회
+              </button>
+            </div>
           )}
           <div className="mt-4 border border-stone-100 rounded-xl bg-[#FFFCF9] pt-4 overflow-hidden relative">
             <div className="flex justify-end space-x-3 mb-2 text-[10px] font-bold text-stone-400 px-4"><span className="flex items-center"><div className="w-2 h-2 bg-emerald-500 rounded-full mr-1"></div>출석</span><span className="flex items-center"><div className="w-2 h-2 bg-rose-400 rounded-full mr-1"></div>결석</span></div>
@@ -444,7 +711,7 @@ export default function AdminCenter({
                   <polyline points={presentPoints} fill="none" stroke="#10b981" strokeWidth="3" />
                   <polyline points={absentPoints} fill="none" stroke="#fb7185" strokeWidth="2" strokeDasharray="4 2" />
                   {statsData.map((d, i) => {
-                    const px = getX(i); const py = getY(d.present); const ay = getY(d.total - d.present); const pct = Math.round((d.present / d.total) * 100) || 0;
+                    const px = getX(i); const py = getY(d.present); const ay = getY(d.total - d.present); const pct = d.total === 0 ? 0 : Math.round((d.present / d.total) * 100);
                     return (
                       <g key={i}>
                         <text x={px} y={chartHeight - 22} textAnchor="middle" fontSize="10" fill="#78716c" fontWeight="bold">{d.label}</text>
@@ -475,7 +742,7 @@ export default function AdminCenter({
            <div className="bg-white p-4 rounded-xl shadow-sm border border-stone-100">
              <div className="flex flex-col space-y-3 mb-4">
                <div className="flex justify-between items-center">
-                 <h3 className="font-bold text-stone-800 text-sm">학생 반 일괄 배정 관리</h3>
+                 <h3 className="font-bold text-stone-800 text-sm">학생 반 배정 · 일괄 진급 관리</h3>
                  <button 
                    onClick={() => {
                      const filteredIds = filteredBatchStudents.map(s => s.id);
@@ -508,16 +775,25 @@ export default function AdminCenter({
              </div>
              
              {selectedStudentIds.length > 0 && (
-               <div className="bg-emerald-50 p-3 rounded-lg border border-emerald-100 mb-3 flex items-center justify-between">
-                 <span className="text-xs font-bold text-emerald-700">{selectedStudentIds.length}명 선택됨</span>
-                 <div className="flex space-x-2">
-                   <select value={batchGroup} onChange={(e) => setBatchGroup(e.target.value)} className="text-xs font-bold border rounded-md py-1 px-2">
+               <div className="bg-emerald-50 p-3 rounded-lg border border-emerald-100 mb-3 space-y-2">
+                 <div className="flex items-center justify-between">
+                   <span className="text-xs font-bold text-emerald-700">{selectedStudentIds.length}명 선택됨</span>
+                   <button
+                     type="button"
+                     onClick={() => setSelectedStudentIds([])}
+                     className="text-[10px] text-stone-500 underline hover:text-stone-700"
+                   >
+                     선택 해제
+                   </button>
+                 </div>
+                 <div className="flex flex-wrap items-center gap-1.5">
+                   <select value={batchGroup} onChange={(e) => setBatchGroup(e.target.value)} className="text-xs font-bold bg-white border border-stone-200 rounded-md py-1.5 px-2">
                      {sortedGroups.filter(g => g !== '전체').map(g => <option key={g} value={g}>{g}</option>)}
                    </select>
-                   <button onClick={handleBatchGroupChange} className="bg-emerald-500 text-white text-xs font-bold px-3 py-1 rounded-md">이동</button>
-                   
-                   {/* ⭐ [신규] 일괄 제외 버튼 추가 */}
-                   <button onClick={handleBatchExclude} className="bg-rose-500 text-white text-xs font-bold px-3 py-1 rounded-md">일괄 제외</button>
+                   <button onClick={handleBatchGroupChange} className="bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold px-2.5 py-1.5 rounded-md transition-colors">반 이동</button>
+                   <button onClick={handleBatchPromote} className="bg-indigo-500 hover:bg-indigo-600 text-white text-xs font-bold px-2.5 py-1.5 rounded-md transition-colors">일괄 진급 (+1)</button>
+                   <button onClick={handleBatchDemote} className="bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold px-2.5 py-1.5 rounded-md transition-colors">진급 되돌리기 (-1)</button>
+                   <button onClick={handleBatchExclude} className="bg-rose-500 hover:bg-rose-600 text-white text-xs font-bold px-2.5 py-1.5 rounded-md transition-colors">일괄 제외</button>
                  </div>
                </div>
              )}
@@ -534,7 +810,7 @@ export default function AdminCenter({
                          {student.name} {student.gender && <span className="text-[10px] text-stone-400 font-normal ml-0.5">({student.gender})</span>}
                        </p>
                        <p className="text-[10px] text-stone-500">
-                         {student.grade || '학년 미상'} • 현재: <span className="font-bold text-sky-600">{student.group}</span>
+                         <span className="font-bold text-indigo-600">{student.grade || '학년 미상'}</span> • 현재: <span className="font-bold text-sky-600">{student.group}</span>
                        </p>
                      </div>
                    </div>
